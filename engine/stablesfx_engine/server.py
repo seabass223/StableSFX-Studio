@@ -56,8 +56,10 @@ def create_app(engine: Engine, token: str, on_shutdown=None) -> FastAPI:
     app.router.on_startup.append(_bind_loop)
 
     # ---------------------------------------------------------------- status / config
+    # async: answered on the event loop, so liveness pings don't queue behind slow
+    # threadpool work (a large Library listing) and make `ensure` think the engine died.
     @app.get("/status", response_model=EngineStatus)
-    def status() -> EngineStatus:
+    async def status() -> EngineStatus:
         return engine.status(len(clients))
 
     @app.get("/config", response_model=EngineConfig)

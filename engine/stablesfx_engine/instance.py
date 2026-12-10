@@ -17,7 +17,6 @@ from typing import Any
 from . import paths
 from .config import atomic_write_json
 
-DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 CREATE_NO_WINDOW = 0x08000000
@@ -48,6 +47,34 @@ class InstanceLock:
             return False
         self._fh = fh
         return True
+
+    def release(self) -> None:
+        fh, self._fh = self._fh, None
+        if fh is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            fh.close()
+
+
+def lock_held(path: Path | None = None) -> bool:
+    """True while some engine process holds the instance lock (alive, maybe busy)."""
+    probe = InstanceLock(path)
+    if probe.acquire():
+        probe.release()
+        return False
+    return True
 
 
 def read_info() -> dict[str, Any] | None:
@@ -90,10 +117,15 @@ def engine_source_dir() -> Path:
 
 
 def spawn(fake: bool = False) -> subprocess.Popen:
-    """Start ``pythonw -m stablesfx_engine serve`` fully detached (no console window)."""
+    """Start ``python -m stablesfx_engine serve`` in the background with no console window.
+
+    Not ``pythonw`` + DETACHED_PROCESS: in a uv venv ``pythonw.exe`` is a launcher that starts
+    the base console ``python.exe``, which then pops up a console window of its own. With
+    CREATE_NO_WINDOW the launcher gets a hidden console and the real interpreter inherits it.
+    """
     exe = Path(sys.executable)
-    pythonw = exe.with_name("pythonw.exe")
-    interpreter = str(pythonw if pythonw.exists() else exe)
+    python = exe.with_name("python.exe") if exe.name.lower() == "pythonw.exe" else exe
+    interpreter = str(python if python.exists() else exe)
     env = dict(os.environ)
     src = str(engine_source_dir())
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -107,7 +139,7 @@ def spawn(fake: bool = False) -> subprocess.Popen:
     )
     if sys.platform != "win32":
         return subprocess.Popen(args, start_new_session=True, **common)
-    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
     try:
         # Break away from the caller's job object so the engine outlives e.g. a Claude session.
         return subprocess.Popen(args, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, **common)
@@ -120,19 +152,18 @@ def ensure(timeout: float = 60.0, fake: bool = False) -> dict[str, Any]:
     info = read_info()
     if ping(info):
         return info  # type: ignore[return-value]
-    proc = spawn(fake=fake)
-    spawned_at = time.time()
-    deadline = spawned_at + timeout
+    proc: subprocess.Popen | None = None
+    deadline = time.time() + timeout
     while time.time() < deadline:
+        # Spawn only when no engine holds the lock and ours isn't still starting. A held lock
+        # means an engine is alive (busy, starting up or shutting down): wait for it instead;
+        # a second one would only find the lock taken and exit.
+        if (proc is None or proc.poll() is not None) and not lock_held():
+            proc = spawn(fake=fake)
         time.sleep(0.25)
         info = read_info()
         if ping(info, timeout=1.0):
             return info  # type: ignore[return-value]
-        if proc.poll() is not None and time.time() - spawned_at > 1.0:
-            # Our engine exited, normally because a previous one still held the lock while
-            # shutting down. Try again until it is gone.
-            proc = spawn(fake=fake)
-            spawned_at = time.time()
     log = paths.logs_dir() / "engine.log"
     tail = ""
     try:
