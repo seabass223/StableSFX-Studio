@@ -90,7 +90,7 @@ export function SetupScreen() {
     <div className="flex flex-1 items-center justify-center p-10">
       <div className="panel flex w-[860px] max-w-full flex-col gap-5 p-8">
         <div className="flex items-center gap-4">
-          <LogoMark className="h-12 w-16" />
+          <LogoMark className="size-12" />
           <div>
             <h1 className="wordmark text-xl">{title}</h1>
             <p className="mt-1 text-sm text-muted-foreground">

@@ -33,6 +33,11 @@
     ],
     "extraResources": [
       {
+        "from": "build",
+        "to": ".",
+        "filter": ["icon.png", "drag.png"]
+      },
+      {
         "from": "engine",
         "to": "engine",
         "filter": [

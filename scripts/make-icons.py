@@ -1,6 +1,7 @@
-"""Render the app icon (orange waveform on a dark rounded tile) to build/icon.png, build/icon.ico
+"""Render the app icon (striped eighth note on a dark rounded tile) to build/icon.png, build/icon.ico
 and build/drag.png. Pure numpy + zlib; run with the engine venv: engine/.venv/Scripts/python scripts/make-icons.py"""
 
+import json
 import struct
 import sys
 import zlib
@@ -9,13 +10,14 @@ from pathlib import Path
 import numpy as np
 
 OUT = Path(__file__).resolve().parent.parent / "build"
-BARS = [0.10, 0.22, 0.38, 0.62, 0.86, 0.56, 0.30, 0.70, 0.95, 0.66, 0.36, 0.50, 0.24, 0.12]
+# Stripe centers and vertical extents on the same 64-unit grid as LogoMark.
+BARS = json.loads((OUT.parent / "src/renderer/src/components/note.json").read_text())
 
 
 def render(size: int, tile: bool = True) -> np.ndarray:
     ss = 4
     n = size * ss
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n + 0.5 / n
     rgba = np.zeros((n, n, 4), np.float32)
     if tile:
         r = 0.2
@@ -29,22 +31,27 @@ def render(size: int, tile: bool = True) -> np.ndarray:
         rgba[inside, 3] = 1.0
         rim = inside & ((dx**2 + dy**2) > (r - 0.012) ** 2)
         rgba[rim, :3] = [0.35, 0.18, 0.08]
-    count = len(BARS)
-    margin = 0.17
-    width = (1 - 2 * margin) / count
-    glow = np.zeros((n, n), np.float32)
-    for i, h in enumerate(BARS):
-        cx = margin + (i + 0.5) * width
-        half_w = width * 0.28
-        half_h = 0.34 * h
-        bar = (np.abs(x - cx) <= half_w) & (np.abs(y - 0.5) <= half_h)
-        t = np.clip((y - (0.5 - half_h)) / max(2 * half_h, 1e-6), 0, 1)
-        color = np.stack([np.ones_like(t), 0.72 - 0.38 * t, 0.40 - 0.33 * t], -1)
-        rgba[bar, :3] = color[bar]
-        rgba[bar, 3] = 1.0
-        glow += np.exp(-(((x - cx) / (half_w * 3)) ** 2 + ((y - 0.5) / (half_h + 0.05)) ** 2)) * 0.25
-    glow_mask = (rgba[..., 3] > 0) & ~np.isclose(rgba[..., 0], 1.0)
-    rgba[glow_mask, :3] += np.clip(glow[glow_mask], 0, 0.6)[:, None] * np.array([1.0, 0.45, 0.1])
+    # Fewer stripes keep the gaps open at taskbar sizes.
+    bars, width = BARS, 3.6
+    if size <= 24:
+        bars = [(10, 43, 54), (18, 38, 56), (26, 36, 54), (34, 7, 50),
+                (42, 12, 27), (50, 17, 33)]
+        width = 5.8
+    x, y = x * 64, y * 64
+    radius = width / 2
+    distance = np.full_like(x, 64)
+    for cx, top_y, bottom_y in bars:
+        dy = y - np.clip(y, top_y + radius, bottom_y - radius)
+        np.minimum(distance, np.hypot(x - cx, dy) - radius, out=distance)
+    bar = distance <= 0
+    if tile:
+        glow = np.exp(-np.maximum(distance, 0) / 3.5) * rgba[..., 3]
+        rgba[..., :3] += glow[..., None] * np.array([0.21, 0.065, 0.008])
+    t = np.clip((y[bar] - 8) / 48, 0, 1)
+    rgba[bar, 0] = 1
+    rgba[bar, 1] = (193 - 105 * t) / 255
+    rgba[bar, 2] = (103 - 84 * t) / 255
+    rgba[bar, 3] = 1
     rgba = np.clip(rgba, 0, 1)
     rgba = rgba.reshape(size, ss, size, ss, 4).mean(axis=(1, 3))
     return (rgba * 255).round().astype(np.uint8)
